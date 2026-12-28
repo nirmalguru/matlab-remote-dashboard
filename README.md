@@ -1,4 +1,4 @@
-<img src="mrdash_icon.svg" alt="App icon" width="110" align="right">
+<img src="mrdash_icon.svg" alt="App icon" width="110">
 
 # MATLAB Remote Dashboard
 
