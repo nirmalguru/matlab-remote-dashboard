@@ -12,7 +12,10 @@ import tempfile
 import time
 import unittest
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"      # no windows pop up while testing
+# no windows pop up while testing; screen.json: a small 1024 x 768 screen (Qt's own is 800 x 800,
+# too narrow for the main window in a wide font such as DejaVu Sans)
+os.environ["QT_QPA_PLATFORM"] = "offscreen:configfile=" + os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "screen.json")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import backend as B  # noqa: E402
 
@@ -558,6 +561,7 @@ class Windows(unittest.TestCase):
     def test_start_size_fits_the_screen(self):
         w = self.win
         a = mrdash.screen_of(w).availableGeometry()
+        self.assertEqual((a.width(), a.height()), (1024, 768))   # screen.json is used
         st = QSettings(mrdash.B.APP_ID, "window")
         st.clear()
         w._restore_layout()                                     # first start
