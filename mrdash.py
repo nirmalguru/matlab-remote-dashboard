@@ -6,7 +6,7 @@ Launch, watch and stop MATLAB jobs on one or more remote Linux servers - with bu
 
     python3 mrdash.py            normal use (a second start just brings the open window forward)
     python3 mrdash.py --local    test mode: the "server" is this PC (nothing is saved)
-                              (to keep this PC next to your servers: Settings -> Servers -> this PC button)
+                              (to keep this PC next to your servers: Settings -> Servers -> Add this PC)
     python3 mrdash.py --version  print the version
     python3 mrdash.py --askpass  (used by ssh itself: shows its yes/no or password question)
 
@@ -129,7 +129,7 @@ def fmt_when(ts) -> str:
     lt, now = time.localtime(ts), time.localtime()
     if (lt.tm_year, lt.tm_yday) == (now.tm_year, now.tm_yday):
         return time.strftime("today %H:%M", lt)
-    return time.strftime("%d %b %H:%M", lt)
+    return time.strftime("%d %b %H:%M" if lt.tm_year == now.tm_year else "%d %b %Y", lt)
 
 
 def clean_log(data: bytes) -> str:
@@ -170,9 +170,23 @@ def job_name(j: dict) -> str:
     return s if len(s) <= 50 else s[:47] + "…"
 
 
+def split_command(text: str) -> list[str]:
+    """'gnome-terminal --' -> ['gnome-terminal', '--'] (a forgotten quote is no error)"""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def short_list(lines: list[str], most: int = 12) -> str:
+    """The lines for a question - only the first ones, so that the window fits the screen."""
+    more = [f"  … and {len(lines) - most} more"] if len(lines) > most else []
+    return "\n".join(lines[:most] + more)
+
+
 def find_terminal(custom: str) -> list[str] | None:
     if custom.strip():
-        return shlex.split(custom)
+        return split_command(custom)
     for name, prefix in (("ptyxis", ["ptyxis", "--"]), ("gnome-terminal", ["gnome-terminal", "--"]),
                          ("kgx", ["kgx", "--"]), ("konsole", ["konsole", "-e"]),
                          ("xfce4-terminal", ["xfce4-terminal", "-x"]), ("tilix", ["tilix", "-e"]),
@@ -189,7 +203,7 @@ def find_file_manager(custom: str) -> list[str] | None:
     Started directly, because many desktops have no default app registered for
     sftp:// links, and then the system's "Open with" lookup finds nothing."""
     if custom.strip():
-        return shlex.split(custom)
+        return split_command(custom)
     for name, prefix in (("nautilus", ["nautilus", "--new-window"]), ("nemo", ["nemo"]),
                          ("caja", ["caja"]), ("dolphin", ["dolphin", "--new-window"]),
                          ("thunar", ["thunar"]), ("pcmanfm-qt", ["pcmanfm-qt"]),
@@ -399,7 +413,8 @@ class WorkerPool:
     def __init__(self, n: int = 6):
         self._q: queue.SimpleQueue = queue.SimpleQueue()
         self._lock = threading.Lock()
-        self._max, self._threads, self._idle = max(1, n), 0, 0
+        self._max, self._threads = max(1, n), 0
+        self._open = 0                    # tasks that wait or run
 
     def setMaxThreadCount(self, n: int):
         self._max = max(1, int(n))
@@ -408,23 +423,22 @@ class WorkerPool:
         return self._max
 
     def start(self, task: "_Task"):
-        self._q.put(task)
         with self._lock:
-            if self._idle < self._q.qsize() and self._threads < self._max:
+            self._open += 1
+            if self._threads < min(self._open, self._max):
                 self._threads += 1
                 threading.Thread(target=self._work, name="mrdash-worker", daemon=True).start()
+        self._q.put(task)
 
     def _work(self):
         while True:
-            with self._lock:
-                self._idle += 1
             task = self._q.get()
-            with self._lock:
-                self._idle -= 1
             try:
                 task.run()
             except Exception:             # run() reports its own errors; never lose a thread
                 B.log.exception("background task failed")
+            with self._lock:
+                self._open -= 1
 
 
 class Async(QObject):
@@ -1302,7 +1316,8 @@ class LaunchDialog(QDialog):
         self.sweep.setPlainText(B.sweep_from_stmt(stmt) if assignments else "")   # the job's own, or none
         if assignments:                     # the values it ran with - kept as a one-job sweep
             stmt = stmt.replace(B.sweep_prefix(assignments), "", 1)
-        if script:
+        code = stmt.replace("addpath(genpath(pwd)); ", "", 1) if add else stmt
+        if script and B.is_only_script(code):    # else a command with a run('...') in it: kept whole
             self.rb_script.setChecked(True)
             self.script.setEditText(script)
             self.cmd.clear()
@@ -1310,9 +1325,9 @@ class LaunchDialog(QDialog):
         else:
             self.rb_cmd.setChecked(True)
             self.script.setEditText("")
-            self.cmd.setPlainText(stmt.replace("addpath(genpath(pwd)); ", "", 1) if add else stmt)
+            self.cmd.setPlainText(code)
         self.workdir.setText(j.get("workdir", ""))
-        self.label.setText(re.sub(r"\s*\[[^\]]*=[^\]]*\]$", "", j.get("label", "")))
+        self.label.setText(B.sweep_part(j.get("label", ""))[0])
         if j.get("sweep_text"):                  # Edit & run on a sweep: all of its values
             self.sweep.setPlainText(j["sweep_text"])
             self.label.setText(j.get("group_label") or self.label.text())
@@ -1490,9 +1505,9 @@ class LaunchDialog(QDialog):
         else:
             s = ""
             c = self.cmd.toPlainText().strip()
-            if not c:
-                raise ValueError("type the MATLAB command to run")
             body = B.build_statement("command", command=c)
+            if not body:                                   # empty, or only comments
+                raise ValueError("type the MATLAB command to run")
             recent = {"kind": "command", "command": c, "workdir": wd, "server": srv.id}
         # checksums taken at launch (no copy): the .m files next to the script (or the run('...')
         # in a command), else in the working folder; a queued job warns if one was edited
@@ -1538,7 +1553,7 @@ class LaunchDialog(QDialog):
         try:
             self.result_params = self.params()
         except ValueError as exc:
-            QMessageBox.information(self, "Almost there", str(exc).capitalize() + ".")
+            QMessageBox.information(self, "Almost there", str(exc)[:1].upper() + str(exc)[1:] + ".")
             return
         srv = self.st.srv
         if self.remember.isChecked():          # the next New job opens with these (as Apply)
@@ -1707,8 +1722,8 @@ class ServerEditor(QWidget):
                                "server's identity (host key) and asked whether to trust it.")
 
     def _place_name_rows(self, local: bool):
-        """Name and Show: for this PC in its own box (Name first, Show after Files opens),
-        as before; for an SSH server in the Dashboard box below the connection."""
+        """Name and Show: for this PC in its own box (Name first, Show after Files opens);
+        for an SSH server in the Dashboard box below the connection."""
         in_main = self.form.indexOf(self.name) >= 0
         if local == in_main:
             return
@@ -2856,8 +2871,8 @@ class ServerRow(QFrame):
                 f"GPU{g['index']} <b>{g['util']:.0f}%</b> {g['mem_used'] / 1024:.1f}/"
                 f"{g['mem_total'] / 1024:.0f} GB" for g in d["gpus"]))
             self.gpu.setToolTip("\n".join(g["name"] for g in d["gpus"]))
-        running = sum(1 for j in d["jobs"] if j["status"] in ACTIVE and j["status"] != "queued")
-        queued = sum(1 for j in d["jobs"] if j["status"] == "queued")
+        running = sum(1 for j in d["jobs"] if j["status"] in ACTIVE and j["status"] not in ("queued", "paused"))
+        queued = sum(1 for j in d["jobs"] if j["status"] in ("queued", "paused"))
         self.mine.setText(f"my jobs: <b>{running}</b> running" + (f" · {queued} queued" if queued else "")
                           + f" · {len(d['procs'])} MATLAB")
         other = d.get("other_hosts") or {}
@@ -3048,7 +3063,7 @@ class MainWindow(QMainWindow):
                                "Keyboard shortcuts: see them all, and change the main window's keys")
         m_help = QMenu(self)
         m_help.addAction("About and quick help", self.show_help)
-        m_help.addAction("User guide (README)", self.open_guide)
+        m_help.addAction("User guide", self.open_guide)
         m_help.addAction("Check for updates…", lambda: self.check_for_updates(manual=True))
         m_help.addSeparator()
         m_help.addAction("Open the app's log file", self.open_app_log)
@@ -3715,9 +3730,9 @@ class MainWindow(QMainWindow):
         t = self.jobs
         keep_sel = set(self._selected_row_keys())
         cur = self._current_row_key()
-        if self._select_after:
-            keep_sel, cur, self._select_after = {self._select_after}, self._select_after, None
         all_rows = [(st, j) for st in self.shown_states() if st.data for j in st.data["jobs"]]
+        if self._select_after and any(key_of(st.srv.id, j["id"]) == self._select_after for st, j in all_rows):
+            keep_sel, cur, self._select_after = {self._select_after}, self._select_after, None
         self._jobs_total = len(all_rows)
         rows = []
         for st, j in all_rows:
@@ -4060,6 +4075,16 @@ class MainWindow(QMainWindow):
                     return key_of(st.srv.id, j["id"])
         return key_of(pairs[0][0].srv.id, pairs[0][1]["id"]) if pairs else None
 
+    def _to_run_again(self, grp: str) -> list[tuple[ServerState, dict]]:
+        """The failed, stopped and lost jobs of a sweep, without those that were started again."""
+        pairs = [p for p in (self.job(k) for k in self._group_members.get(grp, [])) if p]
+        newest: dict[tuple, str] = {}
+        for _, j in pairs:
+            what = (j["label"], j["stmt"])
+            newest[what] = max(newest.get(what, ""), j["id"])       # an id begins with the date and time
+        return [(st, j) for st, j in pairs
+                if j["status"] in RERUNNABLE and newest[(j["label"], j["stmt"])] == j["id"]]
+
     def selected_proc_keys(self) -> list[str]:
         rows = sorted({i.row() for i in self.procs.selectionModel().selectedRows()})
         return [self.procs.item(r, PROC_SERVER_COL).data(Qt.ItemDataRole.UserRole)
@@ -4088,7 +4113,7 @@ class MainWindow(QMainWindow):
         self.b_edit.setEnabled(cur is not None and not self._editing)
         grp = self.current_group()
         if grp:
-            self.b_again.setEnabled(any(j["status"] in RERUNNABLE for _, j in pairs))
+            self.b_again.setEnabled(bool(self._to_run_again(grp)))
         self.b_again.setToolTip(self.key_tip("run_again", None if not grp else
                                 "Start the failed, stopped and not-started jobs of this sweep again"))
         self.b_queue.setEnabled(bool(self._queue_jobs()))
@@ -4130,7 +4155,7 @@ class MainWindow(QMainWindow):
             a.setEnabled(enabled)
 
         active = self.b_stop.isEnabled()
-        one = self.b_again.isEnabled()
+        one = self.b_watch.isEnabled()
         grp = self.current_group()
         if grp:
             opened = grp in self._expanded
@@ -4145,7 +4170,7 @@ class MainWindow(QMainWindow):
         q.setEnabled(self.b_queue.isEnabled())
         m.addSeparator()
         add("Run the failed ones again" if grp else "Run again", "view-refresh", SP.SP_BrowserReload,
-            self.run_again, one)
+            self.run_again, self.b_again.isEnabled())
         add("Edit and run…", "document-edit", SP.SP_FileDialogContentsView, self.edit_and_run,
             self.b_edit.isEnabled())
         m.addSeparator()
@@ -4155,14 +4180,26 @@ class MainWindow(QMainWindow):
         add("Download…", "document-save", SP.SP_DialogSaveButton, self.download_results, one)
         m.addSeparator()
         pair = self.job(self.current_job_key())
-        m.addAction("Copy MATLAB command",
-                    lambda: QApplication.clipboard().setText(pair[1].get("stmt", "") if pair else ""))
+        m.addAction("Copy MATLAB command", self.copy_command)
         m.addAction("Copy log file path",
                     lambda: QApplication.clipboard().setText(
                         (pair[1].get("logpath") or pair[1]["dir"] + "/log") if pair else ""))
         m.addSeparator()
         add("Remove from the list", "edit-delete", SP.SP_TrashIcon, self.remove_jobs, self.b_remove.isEnabled())
         m.exec(self.jobs.viewport().mapToGlobal(pos))
+
+    def copy_command(self):
+        """Asked from the server: the job list has only the start of a long command."""
+        pair = self.job(self.current_job_key())
+        if not pair:
+            return
+        st, j = pair
+
+        def done(info):
+            QApplication.clipboard().setText(info.get("stmt") or j["stmt"])
+            self.statusBar().showMessage("MATLAB command copied", 4000)
+        self.async_.run(st.remote.job_settings, j["id"], done=done,
+                        error=self._error("Could not read the job's command"))
 
     def _procs_menu(self, pos):
         if not self.selected_proc_keys():
@@ -4235,7 +4272,7 @@ class MainWindow(QMainWindow):
         segs = [(k, t) for k, t in segs if t]
         if not segs:
             return
-        if self.log.toPlainText().strip() in ("(no output yet)", "(the log is empty)"):
+        if self.log.document().blockCount() <= 2 and self.log.toPlainText().strip() in ("(no output yet)", "(the log is empty)"):
             self.log.clear()
         sb = self.log.verticalScrollBar()
         doc = self.log.document()
@@ -4277,7 +4314,8 @@ class MainWindow(QMainWindow):
                 f"No {'warning' if state == 1 else 'error'} in the part of the log shown here - the count "
                 "covers the whole log (Settings → 'Log shown on open' shows more).", 8000)
             return
-        here = self.log.textCursor().blockNumber()
+        at = self.log.textCursor()
+        here = -1 if at.atStart() and not at.hasSelection() else at.blockNumber()
         n = next((x for x in starts if x > here), starts[0])
         c = QTextCursor(doc.findBlockByNumber(n))
         c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
@@ -4429,41 +4467,66 @@ class MainWindow(QMainWindow):
 
     def _launch_queue(self, st: ServerState, jobs: list, first: bool = False, overwrite: bool = False):
         """Launch the jobs one after the other (a sweep), asking about existing log files."""
-        if not jobs:
+        def launch(params, overwrite):
+            return st.remote.launch(**params, overwrite=overwrite, notify=self.cfg.remote_notify)
+
+        def started(res):
+            log = f", log {res.get('LOG')}" if res.get("LOG") else ""
+            return (f"Launched job {res.get('ID')} on {st.srv.label} "
+                    f"(PID {res.get('PID') or '-'}, {res.get('MODE')}{log})")
+        self._start_jobs([(st, p) for p in jobs], launch, started, "Could not launch the job",
+                         select=first, overwrite=overwrite)
+
+    def _start_jobs(self, todo: list, start, started, title: str, select: bool = False,
+                    overwrite: bool = False, always: bool = False):
+        """Start the jobs in todo [(server, what)] one after the other. always: overwrite every
+        existing log file. If one fails, you are asked whether to go on with the others."""
+        if not todo:
             return
-        params = jobs[0]
+        (st, what), rest = todo[0], todo[1:]
+
+        def next_ones(always=always):
+            self._start_jobs(rest, start, started, title, always=always)
 
         def ok(res):
-            if first:
+            if select:
                 self._select_after = key_of(st.srv.id, res.get("ID"))
-            log = f", log {res.get('LOG')}" if res.get("LOG") else ""
-            self._after_action(st, f"Launched job {res.get('ID')} on {st.srv.label} "
-                                   f"(PID {res.get('PID') or '-'}, {res.get('MODE')}{log})")
-            self._launch_queue(st, jobs[1:])
+            self._after_action(st, started(res))
+            next_ones()
 
         def fail(exc):
-            if isinstance(exc, B.LogExists) and self._ask_overwrite(exc.path):
-                self._launch_queue(st, jobs, first, overwrite=True)
-                return
-            if not isinstance(exc, B.LogExists):
-                QMessageBox.warning(self, "Could not launch the job", str(exc))
-            self._launch_queue(st, jobs[1:])
+            if isinstance(exc, B.LogExists):
+                answer = self._ask_overwrite(exc.path, len(rest))
+                if answer in ("yes", "all"):
+                    self._start_jobs(todo, start, started, title, select, True, always or answer == "all")
+                elif answer == "no":
+                    next_ones()
+            elif not rest:
+                QMessageBox.warning(self, title, str(exc))
+            elif QMessageBox.question(self, title, f"{exc}\n\nTry the other {len(rest)} job(s) too?",
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                next_ones()
 
-        self.async_.run(st.remote.launch, **params, overwrite=overwrite, notify=self.cfg.remote_notify,
-                        done=ok, error=fail)
+        self.async_.run(start, what, overwrite or always, done=ok, error=fail)
 
-    def _ask_overwrite(self, path: str) -> bool:
-        return QMessageBox.question(
+    def _ask_overwrite(self, path: str, more: int = 0) -> str:
+        """"yes", "all" (the next ones too), "no" (skip this job) or "stop" (and all the others)."""
+        SB = QMessageBox.StandardButton
+        buttons = SB.Yes | SB.No | ((SB.YesToAll | SB.Cancel) if more else SB.NoButton)
+        answer = QMessageBox.question(
             self, "Log file exists",
             f"The log file already exists on the server:\n\n{path}\n\nOverwrite it?\n\n"
-            "(Tip: put {date} or {id} in the log file name to get a new file for every run.)"
-        ) == QMessageBox.StandardButton.Yes
+            + (f"No skips this job, Cancel also the {more} after it.\n\n" if more else "")
+            + "(Tip: put {date} or {id} in the log file name to get a new file for every run.)",
+            buttons, SB.No)
+        return {SB.Yes: "yes", SB.YesToAll: "all", SB.No: "no"}.get(answer, "stop")
 
     def stop_jobs(self, sig):
         pairs = [(st, j) for st, j in self.selected_jobs() if j["status"] in ACTIVE]
         if not pairs:
             return
-        names = "\n".join(f"  • {job_name(j)}  on {st.srv.label}  (PID {j['pid']})" for st, j in pairs)
+        names = short_list([f"  • {job_name(j)}  on {st.srv.label}  (PID {j['pid']})" for st, j in pairs])
         if sig == "TERM":
             q = f"Stop {len(pairs)} job(s)?\n\n{names}\n\nMATLAB receives SIGTERM and exits; unsaved results are lost."
         else:
@@ -4499,32 +4562,24 @@ class MainWindow(QMainWindow):
     def run_again(self):
         grp = self.current_group()
         if grp:
-            pairs = [p for p in (self.job(k) for k in self._group_members.get(grp, []))
-                     if p and p[1]["status"] in RERUNNABLE]
+            pairs = self._to_run_again(grp)
             if not pairs:
                 return
-            names = "\n".join(f"  • {job_name(j)}  ({j['status'] if j['status'] != 'killed' else 'stopped'})"
-                              for _, j in pairs)
+            names = short_list([f"  • {job_name(j)}  ({j['status'] if j['status'] != 'killed' else 'stopped'})"
+                                for _, j in pairs])
             if QMessageBox.question(self, "Run again",
                                     f"Start these {len(pairs)} job(s) of the sweep "
                                     f"“{self._group_names.get(grp, '')}” again?\n\n{names}\n\n"
                                     "They keep their settings and stay in the sweep.") \
                     != QMessageBox.StandardButton.Yes:
                 return
-            def again(st, j, overwrite=False):
-                def fail(exc):
-                    if isinstance(exc, B.LogExists):
-                        if self._ask_overwrite(exc.path):
-                            again(st, j, True)
-                        return
-                    QMessageBox.warning(self, "Could not start the job again", str(exc))
-                self.async_.run(st.remote.relaunch, j["id"], j["mode"] or st.srv.launch_mode, overwrite,
-                                notify=self.cfg.remote_notify,
-                                done=lambda res: self._after_action(
-                                    st, f"Started again as {res.get('ID')} on {st.srv.label}"),
-                                error=fail)
-            for st, j in pairs:
-                again(st, j)
+
+            def again(job, overwrite):
+                st, j = job
+                return st.remote.relaunch(j["id"], j["mode"] or st.srv.launch_mode, overwrite,
+                                          notify=self.cfg.remote_notify)
+            self._start_jobs([(st, (st, j)) for st, j in pairs], again,
+                             lambda res: f"Started again as {res.get('ID')}", "Could not start the job again")
             return
         pair = self.job(self.current_job_key())
         if not pair:
@@ -4537,7 +4592,7 @@ class MainWindow(QMainWindow):
 
         def fail(exc):
             if isinstance(exc, B.LogExists):
-                if self._ask_overwrite(exc.path):
+                if self._ask_overwrite(exc.path) == "yes":
                     start(True)
                 return
             QMessageBox.warning(self, "Could not start the job again", str(exc))
@@ -4897,7 +4952,7 @@ class MainWindow(QMainWindow):
 </ul>
 <p>Your servers:</p><ul>{servers}</ul>
 <p>Settings file: <tt>{html.escape(B.CONFIG_FILE)}</tt><br>
-Full guide: the <i>User guide</i> button below, or <i>Help ▾ → User guide (README)</i>.</p>
+Full guide: the <i>User guide</i> button below, or <i>Help ▾ → User guide</i>.</p>
 <p><small>MATLAB is a registered trademark of The MathWorks, Inc. This app is an independent project,
 not affiliated with or endorsed by MathWorks.</small></p>"""
         box = QDialog(self)
@@ -4936,9 +4991,9 @@ not affiliated with or endorsed by MathWorks.</small></p>"""
         box.show()
 
     def open_guide(self):
-        readme = os.path.join(HERE, "README.md")
-        if not os.path.exists(readme) or not QDesktopServices.openUrl(QUrl.fromLocalFile(readme)):
-            QMessageBox.information(self, "User guide", f"The guide is the file\n{readme}")
+        guide = os.path.join(HERE, "GUIDE.md")
+        if not os.path.exists(guide) or not QDesktopServices.openUrl(QUrl.fromLocalFile(guide)):
+            QMessageBox.information(self, "User guide", f"The guide is the file\n{guide}")
 
     def open_app_log(self):
         if not os.path.exists(B.LOG_FILE) or not QDesktopServices.openUrl(QUrl.fromLocalFile(B.LOG_FILE)):
@@ -5017,8 +5072,7 @@ def askpass_main(prompt: str) -> int:
                           "Trust this server?", text)
         box.setInformativeText(html.escape(prompt).replace("\n", "<br>"))
         trust = box.addButton("Trust and connect", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(trust)
+        box.setDefaultButton(box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole))
         box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         box.exec()
         if box.clickedButton() is trust:

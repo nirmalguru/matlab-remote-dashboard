@@ -17,13 +17,17 @@ if [ -n "${1:-}" ] && [ "$1" != "v$VERSION" ]; then
   echo "The tag is $1, but APP_VERSION in backend.py is $VERSION"; exit 1
 fi
 
+for f in "mrdash_${VERSION}_all.deb" "mrdash-$VERSION.tar.gz"; do
+  grep -qF "$f" README.md || { echo "README.md does not name $f (update the version in its commands)"; exit 1; }
+done
+
 mkdir -p build dist
 awk -v v="## $VERSION" '/^## /{on = ($0 == v || index($0, v " ") == 1); next} on' CHANGELOG.md > build/NOTES.md
 grep -q '[^[:space:]]' build/NOTES.md || { echo "CHANGELOG.md has no section '## $VERSION'"; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
-APP=(mrdash.py backend.py mrdash_icon.svg README.md CHANGELOG.md LICENSE.txt screenshot.png examples)
+APP=(mrdash.py backend.py mrdash_icon.svg README.md GUIDE.md CHANGELOG.md LICENSE.txt screenshot.png examples)
 
 # ---- .deb
 P="$WORK/deb"

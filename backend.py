@@ -50,6 +50,7 @@ import base64
 import dataclasses
 import functools
 import glob
+import http.client
 import json
 import logging
 import logging.handlers
@@ -178,7 +179,7 @@ def ssh_config_hosts() -> list[str]:
 
 
 # The MATLAB and job options of the New job window, with their defaults. Each server
-# remembers the values last used on it ("Use as defaults for this server").
+# remembers the values last used on it (Apply, or Launch with "Use these as the defaults").
 JOB_OPTION_DEFAULTS = {
     "matlab_bin": "matlab",             # "matlab" = whatever is on the server's PATH
     "matlab_flags": "-nodisplay",
@@ -287,8 +288,6 @@ def notify_conf(values: dict | None) -> str:
 def telegram_chats(token: str, timeout: float = 15) -> list[tuple[str, str]]:
     """Chats that wrote to the bot recently: [(chat id, name)], the newest last.
     Asked from this PC (not from a server). Raises RemoteError with a readable reason."""
-    import urllib.error
-    import urllib.request
     token = token.strip()
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{20,}", token):
         raise RemoteError("That does not look like a bot token (it looks like 123456789:AAH…, "
@@ -302,7 +301,7 @@ def telegram_chats(token: str, timeout: float = 15) -> list[tuple[str, str]]:
             raise RemoteError("Telegram does not know this token. Copy it again from @BotFather "
                               "(/mybots → your bot → API Token).") from None
         raise RemoteError(f"Telegram answered HTTP {exc.code}.") from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise RemoteError(f"Could not reach Telegram from this PC: {exc}") from None
     chats: dict[str, str] = {}
     for u in data.get("result", []):
@@ -315,6 +314,21 @@ def telegram_chats(token: str, timeout: float = 15) -> list[tuple[str, str]]:
             chats.pop(str(chat["id"]), None)       # keep the newest last
             chats[str(chat["id"])] = name
     return list(chats.items())
+
+
+def _known_settings(cls, data: dict) -> dict:
+    """The settings in data that cls has. One of the wrong type (a file edited by hand) is left
+    out, so its default is used."""
+    default, out = cls(), {}
+    for f in dataclasses.fields(cls):
+        if f.name not in data:
+            continue
+        v, kind = data[f.name], type(getattr(default, f.name))
+        if kind is int and not isinstance(v, (bool, int)):
+            v = _num(v, int)                        # "22" is fine too
+        if isinstance(v, kind) and not (kind is int and isinstance(v, bool)):
+            out[f.name] = v
+    return out
 
 
 @dataclass
@@ -387,13 +401,8 @@ class Server:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Server":
-        known = {f.name for f in dataclasses.fields(cls)}
-        srv = cls(**{k: v for k, v in data.items() if k in known})
+        srv = cls(**_known_settings(cls, data))
         srv.id = srv.id or new_id()
-        if not isinstance(srv.matlab_found, list):
-            srv.matlab_found = []
-        if not isinstance(srv.launch_form, dict):
-            srv.launch_form = {}
         return srv
 
 
@@ -429,7 +438,7 @@ def latest_version(timeout: float = 10) -> str:
     except urllib.error.HTTPError as exc:
         raise UpdateCheckFailed("No version has been published yet." if exc.code == 404
                                 else f"GitHub answered with error {exc.code}. Try again later.") from None
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         raise UpdateCheckFailed(f"GitHub could not be reached or gave an unknown answer.\n{exc}") from None
     new = parse_version(str(tag))
     if not new:
@@ -489,11 +498,8 @@ class Config:
         saved_by = str(data.get("app_version") or "")
         if saved_by and saved_by != APP_VERSION:
             _backup_settings(saved_by)
-        known = {f.name for f in dataclasses.fields(cls)} - {"servers"}
-        cfg = cls(**{k: v for k, v in data.items() if k in known})
-        cfg.servers = [Server.from_dict(s) for s in data.get("servers") or [] if isinstance(s, dict)]
-        if not isinstance(cfg.shortcuts, dict):
-            cfg.shortcuts = {}
+        cfg = cls(**_known_settings(cls, data))
+        cfg.servers = [Server.from_dict(s) for s in cfg.servers if isinstance(s, dict)]
         cfg.version = 1
         return cfg
 
@@ -508,6 +514,8 @@ class Config:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(dataclasses.asdict(self), f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())                # on the disk before it replaces the old file
         os.chmod(tmp, 0o600)
         os.replace(tmp, CONFIG_FILE)
 
@@ -520,6 +528,13 @@ class Config:
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
+def _error_text(f, limit: int = 2000) -> str:
+    """What a program wrote to this error file (the end of it, if it is long)."""
+    size = f.seek(0, os.SEEK_END)
+    f.seek(max(0, size - limit))
+    return ("… " if size > limit else "") + f.read().decode(errors="replace").strip()
+
+
 def _b64(value) -> str:
     return base64.b64encode(str(value).encode("utf-8")).decode("ascii")
 
@@ -534,71 +549,142 @@ def matlab_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _matlab_scan(text: str) -> tuple[list[tuple[str, int, bool]], str]:
+    """Every character of MATLAB code with its bracket depth and whether it is in a string:
+    [(character, depth, in string)]. A bracket has the depth of the text around it.
+    The second value says what is wrong with the brackets or quotes ("" = nothing)."""
+    marks, stack, quote, prev, closed, problem = [], [], "", "", "", ""
+    for ch in text:
+        if quote:
+            if ch == "\n":                          # a string cannot go on in the next line
+                problem, quote = problem or "a quote is not closed", ""
+                marks.append((ch, len(stack), False))
+            else:
+                marks.append((ch, len(stack), True))
+                closed = ch if ch == quote else ""
+                quote = "" if closed else quote
+            prev = ch
+            continue
+        # after a name, a number or a bracket, ' means transpose; '' in a string is one quote
+        transpose = ch == "'" and closed != "'" and bool(prev) and (prev.isalnum() or prev in "_)]}.'")
+        closed = ""
+        if ch in "'\"" and not transpose:
+            quote = ch
+            marks.append((ch, len(stack), True))
+        elif ch in "[{(":
+            marks.append((ch, len(stack), False))
+            stack.append({"[": "]", "{": "}", "(": ")"}[ch])
+        elif ch in "]})":
+            if stack and stack[-1] == ch:
+                stack.pop()
+            else:
+                problem = problem or f"there is a {ch} too many"
+            marks.append((ch, len(stack), False))
+        else:
+            marks.append((ch, len(stack), False))
+        prev = ch
+    if quote:
+        problem = problem or "a quote is not closed"
+    elif stack:
+        problem = problem or f"a {stack[-1]} is missing"
+    return marks, problem
+
+
+def _split_top(text: str, separators: str) -> list[str]:
+    """Split at these characters, but not inside brackets or strings; empty parts are left out."""
+    parts, cur = [], []
+    for ch, depth, in_string in _matlab_scan(text)[0]:
+        if ch in separators and depth == 0 and not in_string:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def join_command(text: str) -> str:
+    """Several lines of MATLAB code as one line: comments are left out (a % would hide everything
+    after it), lines ending in ... are continued, the others are separated by ';'."""
+    out, go_on, block = "", False, 0
+    for line in text.splitlines():
+        line = line.strip()
+        if line in ("%{", "%}"):                       # a block comment
+            block = max(0, block + (1 if line == "%{" else -1))
+            continue
+        if block:
+            continue
+        marks = _matlab_scan(line)[0]
+        code, more = line, False
+        for i, (ch, _depth, in_string) in enumerate(marks):
+            if in_string:
+                continue
+            if ch == "%" or line.startswith("...", i):
+                code, more = line[:i].rstrip(), ch != "%"
+                break
+        if code:
+            if out:
+                glue = go_on or out.endswith((";", ",", "[", "{", "(")) or code.startswith(("]", "}", ")"))
+                out += " " if glue else "; "
+            out += code
+            go_on = more
+        else:
+            go_on = go_on or more
+    return out
+
+
 def build_statement(kind: str, script: str = "", command: str = "",
                     add_path: bool = False) -> str:
     """The MATLAB code that the job runs."""
-    parts = []
-    if add_path:
-        parts.append("addpath(genpath(pwd));")
-    if kind == "script":
-        parts.append(f"run({matlab_quote(script)});")
-    else:
-        lines = [ln.strip() for ln in command.strip().splitlines() if ln.strip()]
-        joined = ""
-        for ln in lines:
-            if joined and not joined.endswith((";", ",")):
-                joined += ";"
-            joined += (" " if joined else "") + ln
-        parts.append(joined)
-    return " ".join(parts)
+    code = f"run({matlab_quote(script)});" if kind == "script" else join_command(command)
+    return f"{_ADDPATH} {code}" if add_path else code
 
 
 _ADDPATH = "addpath(genpath(pwd));"
-_ASSIGNMENT = re.compile(r"([A-Za-z]\w*) = ([^;]+); ")
+
+
+@functools.lru_cache(maxsize=4096)
+def _sweep_value_text(value: str) -> str:
+    """How one value is written in the Sweep field so that it stays one value: 4 -> 4, but
+    [1 2] -> {[1 2]}. "" if that is not possible."""
+    for text in (value, "{" + value + "}"):
+        try:
+            if parse_sweep("x = " + text)[1] == [value.strip()]:
+                return text
+        except ValueError:
+            pass
+    return ""
+
+
+@functools.lru_cache(maxsize=4096)
+def _assignments(stmt: str) -> tuple:
+    s = stmt[len(_ADDPATH):].lstrip() if stmt.startswith(_ADDPATH) else stmt
+    out = []
+    while (m := re.match(r"([A-Za-z]\w*) = ", s)):
+        rest = s[m.end():]
+        end = next((i for i, (ch, depth, in_string) in enumerate(_matlab_scan(rest)[0])
+                    if ch == ";" and depth == 0 and not in_string), -1)
+        if end < 1 or rest[end:end + 2] != "; " or not _sweep_value_text(rest[:end]):
+            break
+        out.append((m.group(1), rest[:end]))
+        s = rest[end + 2:]
+    return tuple(out)
 
 
 def sweep_assignments(stmt: str) -> list[tuple[str, str]]:
     """'BFN = 4; NRB = 50; run(...)' -> [('BFN', '4'), ('NRB', '50')]: the sweep values a job
     was started with (they are set first, after an optional addpath)."""
-    s = stmt or ""
-    if s.startswith(_ADDPATH):
-        s = s[len(_ADDPATH):].lstrip()
-    out = []
-    while (m := _ASSIGNMENT.match(s)):
-        out.append((m.group(1), m.group(2)))
-        s = s[m.end():]
-    return out
+    return list(_assignments(stmt or ""))
 
 
 def sweep_from_stmt(stmt: str) -> str:
     """'IBO = 4; run(...)' -> 'IBO = 4'; several variables come one per line."""
-    return "\n".join(f"{n} = {v}" for n, v in sweep_assignments(stmt))
+    return "\n".join(f"{n} = {_sweep_value_text(v)}" for n, v in sweep_assignments(stmt))
 
 
 def sweep_prefix(assignments) -> str:
     """[('BFN', '4'), ('NRB', '50')] -> 'BFN = 4; NRB = 50; ' (put before the job's statement)."""
     return "".join(f"{n} = {v}; " for n, v in assignments)
-
-
-def _split_sweep_lines(text: str) -> list[str]:
-    """Split on new lines and on ';' - but not inside [...], {...}, (...) or quotes."""
-    parts, cur, depth, quote = [], [], 0, ""
-    for ch in text:
-        if quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch in "[{(":
-            depth += 1
-        elif ch in "]})":
-            depth = max(0, depth - 1)
-        elif ch in "\n;" and depth == 0:
-            parts.append("".join(cur))
-            cur = []
-            continue
-        cur.append(ch)
-    parts.append("".join(cur))
-    return [p.strip() for p in parts if p.strip()]
 
 
 def parse_sweeps(text: str, limit: int = 200) -> list[tuple[str, list[str]]]:
@@ -609,11 +695,14 @@ def parse_sweeps(text: str, limit: int = 200) -> list[tuple[str, list[str]]]:
 
     Every combination becomes one job, so the number of jobs is the product of the
     numbers of values (at most `limit`). A variable with one value is simply set."""
+    problem = _matlab_scan(text or "")[1]
+    if problem:
+        raise ValueError("in the sweep, " + problem)
     specs, seen, total = [], set(), 1
-    for part in _split_sweep_lines(text or ""):
+    for part in _split_top(text or "", "\n;"):
         name, values = parse_sweep(part, limit)
         if name in seen:
-            raise ValueError(f"{name} appears twice in the sweep")
+            raise ValueError(f"the sweep sets {name} twice")
         seen.add(name)
         specs.append((name, values))
         total *= len(values)
@@ -633,9 +722,28 @@ def sweep_jobs(specs: list[tuple[str, list[str]]]) -> list[list[tuple[str, str]]
     return combos
 
 
+_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+_RANGE = re.compile(rf"({_NUM})\s*:\s*({_NUM})(?:\s*:\s*({_NUM}))?")
+
+
+def _expand_range(m: re.Match, limit: int) -> list[str]:
+    """0:2:6 -> ['0', '2', '4', '6']"""
+    a, b, c = (float(x) if x is not None else None for x in m.groups())
+    start, step, stop = (a, b, c) if c is not None else (a, 1.0, b)
+    if step == 0:
+        raise ValueError("the sweep step cannot be 0")
+    n = int((stop - start) / step + 1e-9) + 1
+    if n < 1:
+        raise ValueError("the sweep range is empty")
+    if n > limit:
+        raise ValueError(f"the sweep has {n} values - at most {limit} jobs at once")
+    return [f"{start + i * step:.12g}" for i in range(n)]
+
+
 def parse_sweep(text: str, limit: int = 200) -> tuple[str, list[str]]:
     """'IBO = [0 2 4 6]'  /  'IBO = 0:2:6'  /  "mod = {'QPSK','16APSK'}"  ->  (name, values).
 
+    As in MATLAB, [1:3 10] is four values and {[1 2], [3 4]} is two (each one a vector).
     Each value is MATLAB source text (strings keep their quotes). Empty text -> ("", [])."""
     text = (text or "").strip().rstrip(";")
     if not text:
@@ -644,22 +752,29 @@ def parse_sweep(text: str, limit: int = 200) -> tuple[str, list[str]]:
     if not m:
         raise ValueError("write the sweep as  name = values,  e.g.  IBO = [0 2 4 6]")
     name, body = m.group(1), m.group(2).strip()
-    if body[:1] in "[{" and body[-1:] in "]}":
+    marks, problem = _matlab_scan(body)
+    if problem:
+        raise ValueError(f"in the sweep of {name}, {problem}")
+    cell = False
+    if body[0] in "[{" and next(i for i, (ch, depth, in_string) in enumerate(marks)
+                                if i and depth == 0 and not in_string and ch in "]}") == len(body) - 1:
+        cell = body[0] == "{"
         body = body[1:-1].strip()
-    num = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
-    r = re.fullmatch(rf"({num})\s*:\s*({num})(?:\s*:\s*({num}))?", body)
+    r = None if cell else _RANGE.fullmatch(body)
     if r:
-        a, b, c = (float(x) if x is not None else None for x in r.groups())
-        start, step, stop = (a, b, c) if c is not None else (a, 1.0, b)
-        if step == 0:
-            raise ValueError("the sweep step cannot be 0")
-        n = int((stop - start) / step + 1e-9) + 1
-        if n < 1:
-            raise ValueError("the sweep range is empty")
-        if n > limit:
-            raise ValueError(f"the sweep has {n} values - at most {limit} jobs at once")
-        return name, [f"{start + i * step:.12g}" for i in range(n)]
-    values = re.findall(r"'(?:[^']|'')*'|\"[^\"]*\"|[^\s,;]+", body)
+        return name, _expand_range(r, limit)
+    values = []
+    for part in _split_top(body, ",;\n"):
+        for v in [part] if part.startswith("@") else _split_top(part, " \t"):
+            if re.match(r"[*/\\^&|<>=:]", v) or re.search(r"[-+*/\\^&|<>=:~]$", v):
+                raise ValueError(f"in the sweep of {name}, write a calculation without spaces, e.g. 2*pi")
+            r = None if cell else _RANGE.fullmatch(v)
+            if r:
+                values += _expand_range(r, limit)
+            elif not cell and any(ch == ":" and depth == 0 and not q for ch, depth, q in _matlab_scan(v)[0]):
+                raise ValueError(f"the range {v} in the sweep of {name} needs numbers, e.g. 1:5")
+            else:
+                values.append(v)
     if not values:
         raise ValueError("the sweep has no values")
     if len(values) > limit:
@@ -667,13 +782,16 @@ def parse_sweep(text: str, limit: int = 200) -> tuple[str, list[str]]:
     return name, values
 
 
-_SWEEP_LABEL = re.compile(r"^(.*?)\s*\[([^\[\]]*=[^\[\]]*)\]$")
-
-
 def sweep_part(label: str) -> tuple[str, str]:
     """'Psat [BFN=1, simOpt=2]' -> ('Psat', 'BFN=1, simOpt=2'); no [..=..] at the end -> (label, '')."""
-    m = _SWEEP_LABEL.match(label or "")
-    return (m.group(1), m.group(2)) if m else (label or "", "")
+    label = label or ""
+    depth = 0
+    for i in range(len(label) - 1, -1, -1) if label.endswith("]") else ():
+        depth += {"]": 1, "[": -1}.get(label[i], 0)
+        if depth == 0:                                  # the [ that belongs to the last ]
+            inside = label[i + 1:-1]
+            return (label[:i].rstrip(), inside) if "=" in inside else (label, "")
+    return label, ""
 
 
 def sweep_groups(jobs: list[dict]) -> dict[str, tuple[str, str]]:
@@ -708,8 +826,8 @@ def sweep_text(stmts: list[str]) -> str:
     for n in names:
         v = vals[n]
         if len(v) == 1:
-            lines.append(f"{n} = {v[0]}")
-        elif all(re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?", x) for x in v):
+            lines.append(f"{n} = {_sweep_value_text(v[0]) or v[0]}")
+        elif all(re.fullmatch(_NUM, x) for x in v):
             lines.append(f"{n} = [{' '.join(v)}]")
         else:
             lines.append(f"{n} = {{{', '.join(v)}}}")
@@ -772,6 +890,12 @@ def expand_log_template(tmpl: str, *, script: str = "", label: str = "", value: 
 def script_from_stmt(stmt: str) -> str:
     m = re.search(r"run\('((?:[^']|'')*)'\)", stmt or "")
     return m.group(1).replace("''", "'") if m else ""
+
+
+def is_only_script(code: str) -> bool:
+    """Is this just run('...') - and not a command that has a run('...') in it?"""
+    script = script_from_stmt(code)
+    return bool(script) and code.strip().rstrip(";") == build_statement("script", script=script).rstrip(";")
 
 
 # --------------------------------------------------------------------------
@@ -1084,7 +1208,8 @@ hook() {
   local N; N="$(dirname "$D")/.notify/send"
   [ -s "$D/onfinish" ] || [ -x "$N" ] || return 0
   local st=failed lbl rt=0
-  case "$1" in 0) st=finished;; 130|137|143) st=stopped;; esac
+  # "killed" is written by Stop; the same exit code without it (e.g. out of memory) is a failure
+  if [ -f "$D/killed" ]; then st=stopped; elif [ "$1" = 0 ]; then st=finished; fi
   lbl="$(cat "$D/label" 2>/dev/null)"; [ -n "$lbl" ] || lbl="${D##*/}"
   [ -n "$T0" ] && rt=$(( $(date +%s) - T0 ))
   (
@@ -1153,7 +1278,7 @@ fi
 # the checksums taken at launch: warn if a .m file was edited while this job waited
 CDIR="$(cat "$D/codedir" 2>/dev/null)"
 if [ -s "$D/code.md5" ] && [ -d "$CDIR" ]; then
-  CHG="$(cd "$CDIR" && md5sum -c --quiet -- "$D/code.md5" 2>/dev/null | sed -n 's/: FAILED.*$//p' | sed 's|^\./||')"
+  CHG="$(cd "$CDIR" && LC_ALL=C md5sum -c --quiet -- "$D/code.md5" 2>/dev/null | sed -n 's/: FAILED.*$//p' | sed 's|^\./||')"
   if [ -n "$CHG" ]; then
     printf '%s\n' "$CHG" > "$D/codechanged"
     echo "Warning: the code changed after this job was queued: $(printf '%s' "$CHG" | tr '\n' ' ')"
@@ -1320,7 +1445,8 @@ exit 1
 '''
 
 # Writes <jobs dir>/.notify/send and (unless $1 = send-only) .notify/conf.<host>, readable
-# only by you (one conf per machine: servers may share the home folder). Prints "NOTIFY<tab>ok" or "NOTIFY<tab><reason>". Needs NJ, NCONF.
+# only by you (one conf per machine: servers may share the home folder). Prints "NOTIFY<tab>ok" or
+# "NOTIFY<tab><reason>". Needs NJ, NCONF.
 NOTIFY_FN = r'''
 mrdash_notify_sync() {
   local J N C
@@ -1383,7 +1509,7 @@ if [ -n "$CLONE" ]; then
 else
   __home "$WD" > "$D/workdir"
   printf '%s' "$STMT" > "$D/stmt"
-  printf '%s' "$MBIN" > "$D/mbin"
+  __home "$MBIN" > "$D/mbin"
   printf '%s' "$FLAGS" > "$D/flags"
   printf '%s' "$NICE" > "$D/nice"
   printf '%s\n' "$ENVSETUP" > "$D/env"
@@ -1405,7 +1531,7 @@ W="$(cat "$D/workdir")"
 if [ ! -d "$W" ]; then rm -rf "$D"; echo "ERR: working folder does not exist on the server: $W"; exit 2; fi
 MB="$(cat "$D/mbin")"
 if ! grep -q '[^[:space:]]' "$D/env" 2>/dev/null; then
-  if [ ! -x "$MB" ] && ! command -v "$MB" >/dev/null 2>&1; then
+  if { [ ! -f "$MB" ] || [ ! -x "$MB" ]; } && ! command -v "$MB" >/dev/null 2>&1; then
     rm -rf "$D"; echo "ERR: MATLAB not found on the server: $MB  (New job -> MATLAB & job options -> Detect)"; exit 2
   fi
 fi
@@ -1444,7 +1570,8 @@ if [ "$MODE" = tmux ] && command -v tmux >/dev/null 2>&1; then
   echo tmux > "$D/mode"
   : > "$D/log"
   if ! tmux new-session -d -s "mrdash-$ID" -c "$D" "bash $(printf '%q' "$D/tmux.sh")" 2>"$D/tmux.err"; then
-    echo "ERR: tmux could not start the job: $(cat "$D/tmux.err")"; exit 4
+    E="$(tr '\n' ' ' < "$D/tmux.err")"; rm -rf "$D"
+    echo "ERR: tmux could not start the job: $E"; exit 4
   fi
 else
   echo detached > "$D/mode"
@@ -1477,9 +1604,9 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     awk -F', *' 'NF>=5{printf "GPU\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5}'
 fi
 declare -A V
-rd() {   # V[name] = first 300 characters of $D/name, on one line (no subprocess)
+rd() {   # V[name] = the start of $D/name (300 characters, or $2), on one line (no subprocess)
   local v=""
-  [ -s "$D/$1" ] && IFS= read -r -d '' -n 300 v < "$D/$1"
+  [ -s "$D/$1" ] && IFS= read -r -d '' -n "${2:-300}" v < "$D/$1"
   while [[ $v == *$'\n' ]]; do v="${v%$'\n'}"; done
   V[$1]="${v//[$'\t\n\r']/ }"
 }
@@ -1493,8 +1620,9 @@ if [ -d "$J" ]; then
     # whose job is it? (a home folder shared by several servers holds all their jobs)
     rd host; H="${V[host]}"
     if [ -n "$H" ] && [ "$H" != "$ME" ]; then OTHER[$H]=$(( ${OTHER[$H]:-0} + 1 )); continue; fi
-    for f in pid sid created start end exit killed mode label workdir stmt nice logpath \
+    for f in pid sid created start end exit killed mode label stmt nice \
              order group glabel codechanged maxrun ver; do rd "$f"; done
+    rd workdir 4096; rd logpath 4096
     PZ=0; [ -e "$D/paused" ] && PZ=1
     PID="${V[pid]}"; ALIVE=0; Q=0
     if [ -n "$PID" ] && [ -r "/proc/$PID/cmdline" ] &&
@@ -1649,7 +1777,7 @@ J="$(__home "$J")"; J="${J%/}"
 case "$ID" in ""|*/*|.*) echo "ERR: bad job id"; exit 2;; esac
 D="$J/$ID"
 [ -d "$D" ] || { echo "ERR: job $ID not found on the server"; exit 2; }
-for f in mbin flags nice env batch mode maxrun onfinish logtmpl; do
+for f in mbin flags nice env batch mode maxrun onfinish logtmpl stmt workdir label; do
   [ -f "$D/$f" ] && printf '%s\t%s\n' "$f" "$(base64 < "$D/$f" | tr -d '\n')"
 done
 exit 0
@@ -1762,6 +1890,10 @@ def job_status(job: dict, now: float) -> str:
 # --------------------------------------------------------------------------
 # The connection
 # --------------------------------------------------------------------------
+NEVER = float("-inf")                # a time.monotonic() that is always long ago
+NO_SSH = "The 'ssh' program is missing: sudo apt install openssh-client"
+
+
 class Remote:
     """Talks to one server."""
 
@@ -1769,7 +1901,7 @@ class Remote:
         self.srv = srv
         self.test_mode = local        # `mrdash --local`: every server runs on this PC
         self._lock = threading.Lock()
-        self._last_master_check = 0.0
+        self._last_master_check = NEVER
 
     @property
     def local(self) -> bool:
@@ -1836,10 +1968,15 @@ class Remote:
             if not force and time.monotonic() - self._last_master_check < 60:
                 return
             self._last_master_check = time.monotonic()
-            chk = subprocess.run(["ssh", *self.ssh_options(), "-O", "check", self.target],
-                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-            if chk.returncode == 0:
-                return
+            try:
+                if subprocess.run(["ssh", *self.ssh_options(), "-O", "check", self.target],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0:
+                    return
+            except subprocess.TimeoutExpired:
+                pass                                    # it hangs: open a new one
+            except FileNotFoundError:
+                self._last_master_check = NEVER
+                raise ConnectionFailed(NO_SSH) from None
             opts = self.ssh_options(batch=env is None)
             if env is not None:
                 opts += ["-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no"]
@@ -1853,11 +1990,11 @@ class Remote:
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=err, timeout=300 if env is not None else 30, env=env)
                 except subprocess.TimeoutExpired:
-                    self._last_master_check = 0
+                    self._last_master_check = NEVER
                     raise ConnectionFailed(self._explain("connection timed out"))
                 if p.returncode != 0:
                     err.seek(0)
-                    self._last_master_check = 0
+                    self._last_master_check = NEVER
                     raise ConnectionFailed(self._explain(err.read().decode(errors="replace")))
 
     def close(self) -> None:
@@ -1890,14 +2027,14 @@ class Remote:
             p = subprocess.run(self._command("bash -s"), input=(PRELUDE + script).encode(),
                                capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            self._last_master_check = 0
+            self._last_master_check = NEVER
             raise RemoteError(f"The server did not answer within {timeout:.0f} s.")
         except FileNotFoundError:
-            raise ConnectionFailed("The 'ssh' program is missing: sudo apt install openssh-client")
+            raise ConnectionFailed(NO_SSH)
         out, err = p.stdout, p.stderr.decode(errors="replace").strip()
         i = out.find(MARK.encode())
         if i < 0:
-            self._last_master_check = 0
+            self._last_master_check = NEVER
             if p.returncode == 255 or not self.local:
                 raise ConnectionFailed(self._explain(err))
             raise RemoteError(err or f"remote command failed (exit {p.returncode})")
@@ -2088,7 +2225,8 @@ class Remote:
         return res
 
     def job_settings(self, job_id: str) -> dict:
-        """The New job options a job was started with (keys as in JOB_OPTION_DEFAULTS)."""
+        """The New job options a job was started with (keys as in JOB_OPTION_DEFAULTS), and its
+        complete stmt, workdir and label (the job list has only the start of a long one)."""
         raw = {}
         for line in self.run(_vars(J=self.srv.jobs_dir, ID=job_id) + JOBINFO_SH).splitlines():
             k, sep, v = line.partition("\t")
@@ -2099,7 +2237,8 @@ class Remote:
                     pass
         out: dict = {}
         text = {"mbin": "matlab_bin", "flags": "matlab_flags", "env": "env_setup",
-                "onfinish": "on_finish", "logtmpl": "log_file"}
+                "onfinish": "on_finish", "logtmpl": "log_file",
+                "stmt": "stmt", "workdir": "workdir", "label": "label"}
         for k, name in text.items():
             if k in raw:
                 out[name] = raw[k].strip()
@@ -2190,16 +2329,16 @@ class Remote:
                 if not str(exc).startswith(GENERIC_SSH_HINT):
                     raise
         remote_cmd = f"tar -C {shell_path(parent or '/')} -cf - -- {shlex.quote(name)}"
-        src = subprocess.Popen(self._command(remote_cmd), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            p = subprocess.run(["tar", "-C", local_dir, "-xf", "-"], stdin=src.stdout,
-                               capture_output=True)
-        finally:
-            src.stdout.close()
-            src_err = src.stderr.read().decode(errors="replace").strip()
-            src.stderr.close()
-            src.wait()
+        with tempfile.TemporaryFile() as err:      # not a pipe: a full one would block the copy
+            src = subprocess.Popen(self._command(remote_cmd), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=err)
+            try:
+                p = subprocess.run(["tar", "-C", local_dir, "-xf", "-"], stdin=src.stdout,
+                                   capture_output=True)
+            finally:
+                src.stdout.close()
+                src.wait()
+            src_err = _error_text(err)
         if src.returncode != 0:
             if src.returncode == 255 and not self.local:
                 raise ConnectionFailed(self._explain(src_err))
@@ -2245,7 +2384,7 @@ class Remote:
             raise RemoteError(errs[-1] if errs else f"key setup failed (exit {p.returncode})")
         res = self._kv(body).get("RESULT", "")
         log.info("key %s on %s: %s", pubkey_path, self.srv.label, res)
-        self._last_master_check = 0
+        self._last_master_check = NEVER
         return res
 
     def upload(self, local_path: str, remote_dir: str) -> str:
@@ -2260,18 +2399,18 @@ class Remote:
                 self.ensure_master()
             except ConnectionFailed:
                 pass
-        tar = subprocess.Popen(["tar", "-C", parent, "-cf", "-", "--", name],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            p = subprocess.run(self._command(remote_cmd), stdin=tar.stdout,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        finally:
-            tar.stdout.close()
-            tar_err = tar.stderr.read().decode(errors="replace")
-            tar.stderr.close()
-            tar.wait()
+        with tempfile.TemporaryFile() as err:      # not a pipe: a full one would block the copy
+            tar = subprocess.Popen(["tar", "-C", parent, "-cf", "-", "--", name],
+                                   stdout=subprocess.PIPE, stderr=err)
+            try:
+                p = subprocess.run(self._command(remote_cmd), stdin=tar.stdout,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            finally:
+                tar.stdout.close()
+                tar.wait()
+            tar_err = _error_text(err)
         if tar.returncode != 0:
-            raise RemoteError(f"Could not read {local_path}: {tar_err.strip()}")
+            raise RemoteError(f"Could not read {local_path}: {tar_err}")
         if p.returncode != 0:
             msg = p.stderr.decode(errors="replace").strip()
             if p.returncode == 255 and not self.local:

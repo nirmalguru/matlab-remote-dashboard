@@ -37,6 +37,11 @@ refresh_icons() {
   command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" 2>/dev/null || true
 }
 
+case "${1:-}" in
+  ""|--force|--uninstall) ;;
+  *) echo "Unknown option: $1"; echo "Use: bash install.sh [--force | --uninstall]"; exit 2;;
+esac
+
 if pgrep -u "$(id -u)" -f -- "$DEST/app/mrdash.py" >/dev/null 2>&1; then
   echo "$TITLE is open. Close its window and run this again (running jobs are not affected)."
   exit 1
@@ -89,7 +94,7 @@ clean_new
 trap 'clean_new; rmdir "$DEST" 2>/dev/null || true' EXIT
 
 mkdir "$DEST/app.new"
-cp "$SRC"/{mrdash.py,backend.py,mrdash_icon.svg,README.md,CHANGELOG.md,LICENSE.txt,screenshot.png} "$DEST/app.new/"
+cp "$SRC"/{mrdash.py,backend.py,mrdash_icon.svg,README.md,GUIDE.md,CHANGELOG.md,LICENSE.txt,screenshot.png} "$DEST/app.new/"
 cp -R "$SRC/examples" "$DEST/app.new/examples"
 
 qt_ok() {   # does this Python have a PySide6 that is new enough?

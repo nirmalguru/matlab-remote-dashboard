@@ -9,6 +9,8 @@ if ~exist('EbN0dB', 'var')       % the sweep sets EbN0dB before this script runs
     EbN0dB = 4;                  % value used when you run the script on its own
 end
 
+rng('shuffle');                  % every new MATLAB starts with the same random numbers; this
+                                 % gives each job its own noise
 nbits = 5e6;
 fprintf('Simulating %g bits at Eb/N0 = %g dB ...\n', nbits, EbN0dB);
 

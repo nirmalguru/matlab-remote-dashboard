@@ -25,6 +25,7 @@ echo "fake matlab $*"
 case "$*" in
   *sleep2*) sleep 2;;
   *sleep30*) sleep 30;;
+  *outofmemory*) kill -9 $$;;
 esac
 case "$*" in *waitgo*) while [ -e "$PWD/hold" ]; do sleep 0.1; done;; esac
 case "$*" in *tag_*) printf '%s\n' "$*" | grep -o 'tag_[a-z0-9]*' >> "$PWD/started.txt";; esac
@@ -98,6 +99,42 @@ class Pure(unittest.TestCase):
         self.assertEqual(B.sweep_from_stmt("addpath(genpath(pwd)); IBO = 4; run('/m.m');"), "IBO = 4")
         self.assertEqual(B.sweep_from_stmt("run('/m.m');"), "")
 
+    def test_sweep_values_as_in_matlab(self):
+        for text, values in (("x = [1:3 10]", ["1", "2", "3", "10"]),
+                             ("x = {[1 2],[3 4]}", ["[1 2]", "[3 4]"]),
+                             ("x = [f(1, 2) 3]", ["f(1, 2)", "3"]),
+                             ("x = linspace(0,1,5)", ["linspace(0,1,5)"]),
+                             ("x = [1 -2]", ["1", "-2"]),
+                             ("x = {1:3, 5}", ["1:3", "5"]),               # { }: one value stays one
+                             ("x = {a', 'it''s'}", ["a'", "'it''s'"]),     # transpose, quote in a string
+                             ("f = {@(x) x.^2, @sin}", ["@(x) x.^2", "@sin"])):
+            self.assertEqual(B.parse_sweep(text)[1], values, text)
+        for bad in ("x = [1 2", "x = {'a','b'", "x = {'a, 2}", "x = 1]", "x = [1 - 2]", "x = [1:n]"):
+            with self.assertRaises(ValueError, msg=bad):
+                B.parse_sweep(bad)
+            with self.assertRaises(ValueError, msg=bad):
+                B.parse_sweeps(bad)
+
+    def test_edit_and_run_gives_one_job_that_runs_the_same(self):
+        for stmt in ("x = [1 2]; disp(x)", "x = [1 2; 3 4]; disp(x)", "x = 1:3; disp(x)", "x = a + 4; disp(x)",
+                     "m = {'a','b'}; f(m)", "m = 'a;b'; run('/x.m');", "s = 5 % x"):
+            a = B.sweep_assignments(stmt)
+            combos = B.sweep_jobs(B.parse_sweeps(B.sweep_from_stmt(stmt))) or [[]]
+            self.assertEqual(len(combos), 1, stmt)
+            self.assertEqual(B.sweep_prefix(combos[0]) + stmt.replace(B.sweep_prefix(a), "", 1), stmt)
+        self.assertEqual(B.sweep_text(["x = [1 2]; f", "x = [3 4]; f"]), "x = {[1 2], [3 4]}")
+        self.assertTrue(B.is_only_script("run('/a/it''s.m');"))
+        self.assertFalse(B.is_only_script("run('/a/m.m'); save_results()"))
+
+    def test_command_lines_are_joined_without_comments(self):
+        for text, one in (("x = 5; % power\nsave_all(x)", "x = 5; save_all(x)"),
+                          ("fprintf('50%%\\n') % done\ny = x'; % t", "fprintf('50%%\\n'); y = x';"),
+                          ("f(1, ... first\n  2)\ng", "f(1, 2); g"),
+                          ("a\n%{\nb\n%}\nc", "a; c"),
+                          ("M = [\n1 2\n3 4\n]", "M = [ 1 2; 3 4 ]"),
+                          ("% only a comment", "")):
+            self.assertEqual(B.join_command(text), one)
+
     def test_multi_sweep(self):
         specs = B.parse_sweeps("BFN = 1:3\nNRB = [25 50]")
         self.assertEqual(specs, [("BFN", ["1", "2", "3"]), ("NRB", ["25", "50"])])
@@ -156,7 +193,6 @@ class Pure(unittest.TestCase):
                 s.feed(log[i:i + step])
             s.flush()
             self.assertEqual((s.warnings, s.errors), (1, 1), step)
-        self.assertFalse(hasattr(B.LogScanner(), "progress"))      # the progress feature is gone
 
     def test_log_scanner_edge_cases(self):
         s = B.LogScanner()
@@ -287,6 +323,7 @@ class SweepsAndQueueOrder(unittest.TestCase):
         self.assertEqual(B.sweep_part("[x=1]"), ("", "x=1"))
         self.assertEqual(B.sweep_part("plain [note]"), ("plain [note]", ""))
         self.assertEqual(B.sweep_part(""), ("", ""))
+        self.assertEqual(B.sweep_part("BER [x=[1 2], y=3]"), ("BER", "x=[1 2], y=3"))
 
     def test_groups_recorded_at_launch(self):
         jobs = [self.job("a", "BER [x=1]", group="g1", glabel="BER"),
@@ -314,7 +351,6 @@ class SweepsAndQueueOrder(unittest.TestCase):
         base = dict(alive=True, killed=False, exit=None, pid=1, created=0)
         self.assertEqual(B.job_status(dict(base, queued=True, paused=True), 0), "paused")
         self.assertEqual(B.job_status(dict(base, queued=True), 0), "queued")
-        self.assertEqual(B.job_status(dict(base, alive=False, exit=3, held=True), 0), "failed")  # no "held" now
         self.assertEqual(B.job_status(dict(base, alive=False, exit=3), 0), "failed")
 
 
@@ -435,6 +471,15 @@ class SettingsFile(unittest.TestCase):
         cfg.save()
         self.assertEqual(B.Config.load().launch_form, cfg.launch_form)
 
+    def test_settings_of_the_wrong_type_get_the_default(self):
+        os.makedirs(B.CONFIG_DIR, exist_ok=True)
+        write(B.CONFIG_FILE, '{"servers": [{"host": "h", "port": "2222", "nice": null, "name": 7}, 5], '
+                             '"refresh_s": "often", "recent": null, "notify": 0}')
+        cfg = B.Config.load()
+        srv = cfg.servers[0]
+        self.assertEqual((len(cfg.servers), srv.host, srv.port, srv.name), (1, "h", 2222, ""))
+        self.assertEqual((srv.nice, cfg.refresh_s, cfg.recent, cfg.notify), (B.Server().nice, 5, [], True))
+
     def test_unknown_settings_are_ignored(self):
         os.makedirs(B.CONFIG_DIR, exist_ok=True)
         write(B.CONFIG_FILE, '{"servers": [{"host": "h", "id": "x1"}], "refresh_s": 9, '
@@ -528,6 +573,80 @@ class LocalJobs(unittest.TestCase):
         again = self.r.relaunch(jid, "detached")["ID"]
         self.assertNotEqual(again, jid)
         self.assertEqual(self.wait(again, {"finished"})["label"], "L1")
+
+    def test_killed_by_the_system_is_a_failure_not_a_stop(self):
+        flag = os.path.join(self.tmp, "hook.txt")
+        hook = f'echo "$MRDASH_STATUS $MRDASH_EXIT" > {flag}'
+        jid = self.launch("outofmemory", on_finish=hook)
+        self.assertEqual(self.wait(jid, {"failed"})["exit"], 137)
+        self.wait_for(lambda: os.path.exists(flag) and read(flag))
+        self.assertEqual(read(flag).strip(), "failed 137")
+        os.remove(flag)
+        jid = self.launch("sleep30", on_finish=hook)
+        self.wait(jid, {"running"})
+        self.r.kill_job(jid, "TERM")
+        self.wait_for(lambda: os.path.exists(flag) and read(flag))
+        self.assertEqual(read(flag).strip(), "stopped 143")
+
+    def test_a_long_command_is_read_back_whole(self):
+        stmt = "disp(1); " + "x" * 900
+        jid = self.launch(stmt, label="L" * 400)
+        self.assertLess(len(self.wait(jid, {"finished"})["stmt"]), len(stmt))      # the list has the start
+        o = self.r.job_settings(jid)
+        self.assertEqual((o["stmt"], o["label"], o["workdir"]), (stmt, "L" * 400, self.work))
+
+    def test_matlab_path_with_tilde_and_a_folder_instead_of_matlab(self):
+        with self.assertRaises(B.RemoteError):
+            self.r.launch(workdir=self.work, stmt="x", matlab_bin=self.work, mode="detached")
+        old, os.environ["HOME"] = os.environ["HOME"], self.tmp
+        try:
+            jid = self.r.launch(workdir=self.work, stmt="x", matlab_bin="~/matlab", mode="detached")["ID"]
+            self.wait(jid, {"finished"})
+        finally:
+            os.environ["HOME"] = old
+
+    def test_a_failed_tmux_start_leaves_no_job(self):
+        bin_dir = os.path.join(self.tmp, "badtmux")
+        os.makedirs(bin_dir)
+        write(os.path.join(bin_dir, "tmux"), "#!/bin/sh\necho no server >&2; exit 1\n")
+        os.chmod(os.path.join(bin_dir, "tmux"), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = bin_dir + os.pathsep + old
+        try:
+            with self.assertRaises(B.RemoteError) as cm:
+                self.launch("disp(1)", mode="tmux")
+        finally:
+            os.environ["PATH"] = old
+        self.assertIn("no server", str(cm.exception))
+        self.assertEqual(self.r.poll()["jobs"], [])
+
+    def test_copying_does_not_hang_on_many_error_messages(self):
+        """More errors than a pipe holds (64 KB) must not block the copy for ever."""
+        noisy = "head -c 300000 /dev/zero | tr '\\0' e >&2; "
+        src = os.path.join(self.tmp, "src")
+        os.makedirs(src)
+        write(os.path.join(src, "a.txt"), "hello")
+        command = self.r._command
+        self.r._command = lambda c: command(noisy + c)
+        done = []
+        dest = os.path.join(self.tmp, "dl")
+        t = threading.Thread(target=lambda: done.append(self.r.download(src, dest)), daemon=True)
+        t.start()
+        t.join(20)
+        self.r._command = command
+        self.assertEqual(done, [os.path.join(dest, "src")])
+        self.assertEqual(read(os.path.join(dest, "src", "a.txt")), "hello")
+        self.assertEqual(self.r.upload(src, self.work), os.path.join(self.work, "src"))
+        self.assertEqual(read(os.path.join(self.work, "src", "a.txt")), "hello")
+
+    def test_missing_ssh_program_is_explained(self):
+        old, os.environ["PATH"] = os.environ["PATH"], self.tmp
+        try:
+            with self.assertRaises(B.ConnectionFailed) as cm:
+                B.Remote(B.Server(host="node1")).poll()
+        finally:
+            os.environ["PATH"] = old
+        self.assertIn("openssh-client", str(cm.exception))
 
     def test_job_settings_for_edit_and_run(self):
         jid = self.launch("disp(1)", flags="-nodisplay -singleCompThread", nice=7, env="export A=1",
@@ -821,8 +940,6 @@ class QueueSweepCode(LocalJobs):
         self.assertNotIn("disp 1", md5)                              # names and checksums, no code
         self.assertEqual(len(md5.splitlines()), 3)
         self.assertFalse(os.path.exists(os.path.join(jobs[none]["dir"], "code.md5")))
-        self.assertFalse(os.path.exists(os.path.join(d, "codecheck")))
-        self.assertNotIn("code_check", self.r.job_settings(warn))  # not a setting
         write(os.path.join(code, "helper.m"), "x = 2;  % edited while queued")
         same = self.launch("tag_same", max_running=1, code_dir=code)  # recorded after the edit
         os.remove(self.hold)

@@ -243,17 +243,14 @@ class Windows(unittest.TestCase):
         dlg.reject()
         dlg.deleteLater()
 
-    def test_window_looks_like_v2_3(self):
+    def test_new_job_window_has_the_expected_parts(self):
         dlg = mrdash.LaunchDialog(self.win)
-        self.assertIsInstance(dlg.rb_script, QRadioButton)            # no Script | Command tabs
+        self.assertIsInstance(dlg.rb_script, QRadioButton)
         self.assertIsInstance(dlg.rb_cmd, QRadioButton)
         titles = [g.title() for g in dlg.findChildren(QGroupBox)]
         self.assertIn("What to run", titles)
         self.assertIn("Where", titles)
         self.assertIn("This will run on the server", titles)
-        for gone in ("kind_stack", "progress_mode", "progress_total", "progress_pattern", "summary",
-                     "b_preview", "srv_info", "result_progress"):
-            self.assertFalse(hasattr(dlg, gone), gone)
         self.assertTrue(dlg.preview.isVisibleTo(dlg))                 # the command is always shown
         dlg.reject()
         dlg.deleteLater()
@@ -333,9 +330,8 @@ class Windows(unittest.TestCase):
         w._find_in_log()
         self.assertEqual(w.log.textCursor().selectedText(), "line 7")
 
-    def test_issues_cells_and_no_progress_column(self):
+    def test_issues_cells(self):
         w = self.win
-        self.assertNotIn("Progress", mrdash.JOB_COLS)
         self.assertEqual(len(mrdash.JOB_COL_WIDTHS), len(mrdash.JOB_COLS) - 1)
         self.assertEqual(w.jobs.columnCount(), len(mrdash.JOB_COLS))
         sc = mrdash.JobScan()
@@ -416,7 +412,6 @@ class Windows(unittest.TestCase):
         for words in ("every combination", "{script}_{sweep}.log", "Max jobs at once", "Issues",
                       "Ctrl+, settings", self.srv.label):
             self.assertIn(words, text)
-        self.assertNotIn("progress", text.lower())
         self.assertNotIn("{servers}", text)
         w.show_help()                                           # F1 again: the same window
         self.assertIs(w._help_box, box)
@@ -746,6 +741,79 @@ class Windows(unittest.TestCase):
         self.assertIsNone(w.current_group())
         self.assertEqual(w.selected_job_keys(), [f"{sid}|j4"])
 
+    def test_sweep_jobs_already_started_again_are_left_alone(self):
+        w, sid = self.win, self.srv.id
+        g = dict(group="g1", glabel="BER")
+        self.show_jobs([self.fake_job("20260101-1", "failed", "BER [x=1]", "x = 1; f", **g),
+                        self.fake_job("20260101-2", "failed", "BER [x=2]", "x = 2; f", **g),
+                        self.fake_job("20260102-1", "finished", "BER [x=1]", "x = 1; f", **g)])
+        self.assertEqual([j["id"] for _, j in w._to_run_again(f"grp|{sid}|g1")], ["20260101-2"])
+        self.show_jobs([self.fake_job("a1", "finished", "BER [x=1]", "x = 1; f", **g),
+                        self.fake_job("a2", "finished", "BER [x=2]", "x = 2; f", **g)])
+        self.select_key(f"grp|{sid}|g1")
+        self.assertFalse(w.b_again.isEnabled())                 # nothing failed ...
+        enabled = {}
+
+        def look():
+            m = next(x for x in QApplication.topLevelWidgets() if isinstance(x, mrdash.QMenu) and x.isVisible())
+            enabled.update({a.text(): a.isEnabled() for a in m.actions()})
+            m.close()
+        QTimer.singleShot(200, look)
+        w._jobs_menu(w.jobs.rect().center())
+        self.assertFalse(enabled["Run the failed ones again"])
+        for name in ("Watch in terminal", "Open the job's folder", "Download…"):
+            self.assertTrue(enabled[name], name)                # ... but these still work
+
+    def test_a_sweep_that_cannot_start_asks_once(self):
+        from unittest import mock
+        w = self.win
+        st = self.show_jobs([])
+        SB = QMessageBox.StandardButton
+        calls, asked = [], []
+
+        def launch(**kw):
+            calls.append((kw["stmt"], kw["overwrite"]))
+            raise self.problem
+        st.remote.launch = launch
+        jobs = [dict(stmt=f"x{i}") for i in range(5)]
+
+        def ask(answer):
+            return mock.patch.object(QMessageBox, "question", side_effect=lambda *a: asked.append(a[2]) or answer)
+        self.problem = B.RemoteError("MATLAB not found")
+        with ask(SB.No):
+            w._launch_queue(st, jobs, first=True)
+            self.wait_for(lambda: asked)
+            QTest.qWait(300)
+        self.assertEqual((len(calls), len(asked)), (1, 1))      # the other 4 are not tried
+        calls.clear()
+        asked.clear()
+        self.problem = B.LogExists("/w/run.log")
+
+        def launch2(**kw):
+            calls.append((kw["stmt"], kw["overwrite"]))
+            if not kw["overwrite"]:
+                raise self.problem
+            return {"ID": "n"}
+        st.remote.launch = launch2
+        with ask(SB.YesToAll):
+            w._launch_queue(st, jobs, first=True)
+            self.wait_for(lambda: len(calls) == 6)
+            QTest.qWait(300)
+        self.assertEqual(len(asked), 1)                         # Yes to All: asked once
+        self.assertEqual([c for c in calls if c[1]], [(f"x{i}", True) for i in range(5)])
+
+    def test_edit_and_run_keeps_the_whole_command(self):
+        stmt = "a = 1; run('/w/x.m'); save_results()"
+        d = mrdash.LaunchDialog(self.win, preset={"stmt": stmt, "workdir": "/w", "label": ""})
+        self.assertTrue(d.rb_cmd.isChecked())
+        self.assertEqual(d.params()[1][0]["stmt"], stmt)
+        d.cmd.setPlainText("% only a comment")
+        d.sweep.clear()
+        with self.assertRaises(ValueError):
+            d.params()
+        d.reject()
+        d.deleteLater()
+
     def test_queue_places_and_menu(self):
         from unittest import mock
         w, sid = self.win, self.srv.id
@@ -784,10 +852,8 @@ class Windows(unittest.TestCase):
     def test_code_folder_and_rows(self):
         w, sid = self.win, self.srv.id
         d = mrdash.LaunchDialog(w)
-        self.assertFalse(hasattr(d, "codecheck"))                      # no setting: always a warning
         d.script.setEditText("/w/DRA/launch_old.m")
         _, jobs, _ = d.params()
-        self.assertNotIn("code_check", jobs[0])
         self.assertEqual((jobs[0]["code_dir"], jobs[0]["group"]), ("/w/DRA", ""))
         d.sweep.setPlainText("BFN = 1:2\nsimOpt = [1 3]")
         d.label.setText("Psat")
@@ -936,7 +1002,7 @@ class ThisPCWindows(unittest.TestCase):
         self.assertFalse(ed.dash.isHidden())
         self.assertTrue(ed.form.isRowVisible(ed.cmd_preview))
         self.assertNotIn(os.environ.get("USER", "-"), ed.user.placeholderText())
-        dlg.list.setCurrentRow(1)                                # this PC: as before
+        dlg.list.setCurrentRow(1)                                # this PC
         self.assertTrue(ed.dash.isHidden())
         self.assertGreaterEqual(ed.form.indexOf(ed.name), 0)
         self.assertGreaterEqual(ed.form.indexOf(ed.enabled), 0)
