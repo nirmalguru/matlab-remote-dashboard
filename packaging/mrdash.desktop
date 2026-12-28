@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MATLAB Remote Dashboard
+GenericName=Remote job dashboard
+Comment=Launch, watch and stop MATLAB jobs on a remote server over SSH
+Exec=mrdash
+Icon=mrdash
+Terminal=false
+Categories=Development;Science;
+Keywords=matlab;ssh;server;jobs;simulation;remote;mrdash;
+StartupWMClass=mrdash

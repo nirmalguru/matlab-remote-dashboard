@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# built packages (packaging/build-release.sh)
+build/
+dist/
+
+# editors and desktops
+.vscode/
+.idea/
+.DS_Store
+*~
+
+# results of the example scripts
+examples/results/

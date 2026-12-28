@@ -1,0 +1,32 @@
+# Runs the tests after every push and pull request, and before every release.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:          # used by release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Qt and the tools the tests use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq tmux libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0
+          python -m pip install "PySide6-Essentials>=6.5"
+      - name: Run the tests
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,6 @@
+#!/bin/sh
+# After installing: compile the Python files, so that the app starts faster.
+set -e
+if [ "$1" = configure ] && command -v py3compile >/dev/null 2>&1; then
+  py3compile -p mrdash /usr/share/mrdash
+fi

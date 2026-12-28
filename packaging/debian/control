@@ -1,0 +1,18 @@
+Package: mrdash
+Version: @VERSION@
+Section: science
+Priority: optional
+Architecture: all
+Installed-Size: @SIZE@
+Depends: python3 (>= 3.10), python3-pyside6.qtwidgets (>= 6.5), python3-pyside6.qtnetwork (>= 6.5), qt6-svg-plugins, openssh-client
+Recommends: libnotify-bin
+Suggests: tmux
+Maintainer: nirmalguru <nirmalguru@users.noreply.github.com>
+Homepage: https://github.com/nirmalguru/matlab-remote-dashboard
+Description: launch, watch and stop MATLAB jobs on remote Linux servers
+ MATLAB Remote Dashboard is a desktop app that runs MATLAB scripts and
+ parameter sweeps on remote servers over SSH, with a job queue, live logs
+ and notifications. Jobs keep running when the app is closed.
+ .
+ MATLAB is not included. This is an independent project, not affiliated
+ with or endorsed by MathWorks.

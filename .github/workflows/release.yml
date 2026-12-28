@@ -1,0 +1,63 @@
+# Pushing a tag such as v1.0.1 tests the code, builds the packages, installs the .deb on a clean
+# Ubuntu, and prepares a DRAFT release. Users see nothing until you press "Publish release".
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the packages (stops if the tag is not APP_VERSION)
+        run: packaging/build-release.sh "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            dist/
+            build/NOTES.md
+          if-no-files-found: error
+
+  install:
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Install the .deb on a clean Ubuntu, start it, remove it
+        run: |
+          apt-get update -q
+          apt-get install -yq ./dist/mrdash_*_all.deb
+          test "$(mrdash --version)" = "mrdash ${GITHUB_REF_NAME#v}"
+          code=0; QT_QPA_PLATFORM=offscreen timeout 10 mrdash || code=$?
+          test "$code" = 124      # still running after 10 s = it started
+          apt-get remove -yq mrdash
+          test ! -e /usr/share/mrdash
+
+  draft:
+    needs: [tests, build, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Prepare the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "MATLAB Remote Dashboard ${GITHUB_REF_NAME#v}" --notes-file build/NOTES.md

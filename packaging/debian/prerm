@@ -1,0 +1,6 @@
+#!/bin/sh
+# Before removing or updating: delete the compiled files again.
+set -e
+if command -v py3clean >/dev/null 2>&1; then
+  py3clean -p mrdash
+fi
