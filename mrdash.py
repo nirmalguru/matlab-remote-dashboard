@@ -77,8 +77,8 @@ LOG_SUGGESTIONS = ["", "{script}_{date}.log", "{script}_{value}_{date}.log", "{s
 LOG_HELP = ("The log file's name. Empty = inside the job record folder (~/.mrdash_jobs/<id>/log).\n\n"
             "Placeholders:\n"
             "  {script}  script name without .m      {label}  the job label\n"
-            "  {value}   the sweep value(s), e.g. 4 or 4_50\n"
-            "  {sweep}   names and values, e.g. BFN=4_NRB=50\n"
+            "  {value}   the sweep value(s), e.g. 4 (several: 4_QPSK)\n"
+            "  {sweep}   names and values, e.g. EbN0dB=4\n"
             "  {server}  server name                  {id}     the job id\n"
             "  {date}    start date-time (20261105-143000)\n\n"
             "In a sweep without {value}, {sweep} or {id}, each job gets its own log anyway\n"
@@ -820,11 +820,11 @@ class LaunchDialog(QDialog):
         self.sweep.setFixedHeight(text_height(self.sweep, 3))
         self.sweep.setTabChangesFocus(True)
         self.sweep.setPlaceholderText("optional, one variable per line → one job per combination, e.g.\n"
-                                      "BFN = 1:5\nNRB = [25 50]        (or  mod = {'QPSK','16APSK'})")
+                                      "EbN0dB = 0:2:10\nmod = {'QPSK', '16APSK'}")
         self.sweep.setToolTip("Parameter sweep: starts one job per combination of the values. Each job "
-                              "first sets its values, e.g.  BFN = 3; NRB = 50;  and then runs your "
+                              "first sets its values, e.g.  EbN0dB = 4;  and then runs your "
                               "script/command.\nIn the script, keep a default for a normal run, e.g.\n"
-                              "    if ~exist('BFN', 'var'), BFN = 1; end")
+                              "    if ~exist('EbN0dB', 'var'), EbN0dB = 4; end")
         lbl_sweep = QLabel("Sweep:")
         srow.addWidget(lbl_sweep, 0, Qt.AlignmentFlag.AlignTop)
         srow.addWidget(self.sweep, 1)
@@ -849,7 +849,7 @@ class LaunchDialog(QDialog):
                                   "(addpath(genpath(pwd)))")
         self.add_path.setChecked(self.cfg.add_path)
         self.label = QLineEdit()
-        self.label.setPlaceholderText("optional, e.g.  MC sweep 16-APSK, IBO 0-6 dB")
+        self.label.setPlaceholderText("optional, e.g.  BER sweep, Eb/N0 0-10 dB")
         lrow = QHBoxLayout()
         self.logdir = QLineEdit()
         self.logdir.setPlaceholderText("folder: the working folder")
@@ -4916,9 +4916,10 @@ class MainWindow(QMainWindow):
 <li><b>New job</b>: choose the server, pick a .m file there (or upload one), press Launch.
     MATLAB runs with <tt>-batch</tt> and <tt>nice</tt>, detached from your session:
     you can close this window or your laptop and the job keeps running.</li>
-<li><b>Sweep</b> (in New job): one variable per line, e.g. <tt>BFN = 1:4</tt> and <tt>NRB = [25 50]</tt>;
-    every combination is one job (here 8). In the script keep a default:
-    <tt>if ~exist('BFN','var'), BFN = 1; end</tt></li>
+<li><b>Sweep</b> (in New job): one variable per line, e.g. <tt>EbN0dB = 0:2:10</tt> and
+    <tt>mod = {{'QPSK', '16APSK'}}</tt>;
+    every combination is one job (here 12). In the script keep a default:
+    <tt>if ~exist('EbN0dB','var'), EbN0dB = 4; end</tt></li>
 <li><b>Log file</b> (in New job): a folder (empty = the working folder; <i>Browse…</i> on the server)
     and a file name, e.g. <tt>{{script}}_{{sweep}}.log</tt>. An empty name keeps the log in the job record
     <tt>~/.mrdash_jobs/&lt;id&gt;/log</tt>.</li>

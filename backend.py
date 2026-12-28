@@ -750,7 +750,7 @@ def parse_sweep(text: str, limit: int = 200) -> tuple[str, list[str]]:
         return "", []
     m = re.fullmatch(r"([A-Za-z]\w*)\s*=\s*(.+)", text, re.S)
     if not m:
-        raise ValueError("write the sweep as  name = values,  e.g.  IBO = [0 2 4 6]")
+        raise ValueError("write the sweep as  name = values,  e.g.  EbN0dB = [0 2 4 6]")
     name, body = m.group(1), m.group(2).strip()
     marks, problem = _matlab_scan(body)
     if problem:
