@@ -1,0 +1,4 @@
+# Settings of the website (GitHub Pages, https://nirmalguru.github.io/matlab-remote-dashboard/)
+title: MATLAB Remote Dashboard          # the big heading, and the browser tab
+description: Launch, watch and stop MATLAB jobs on remote Linux servers, from one desktop window
+theme: jekyll-theme-cayman              # one of the themes built into GitHub Pages
