@@ -1,0 +1,14 @@
+---
+# the two dashed lines are needed: they tell GitHub Pages to process this file
+---
+@import "{{ site.theme }}";
+
+/* the app icon above the title */
+.page-header::before {
+  content: "";
+  display: block;
+  width: 120px;
+  height: 120px;
+  margin: 0 auto 1.2rem;
+  background: url("../../images/icon.svg") center / contain no-repeat;
+}

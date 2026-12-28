@@ -1,3 +1,5 @@
+<img src="mrdash_icon.svg" alt="App icon" width="110" align="right">
+
 # MATLAB Remote Dashboard
 
 A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** over SSH.
