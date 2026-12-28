@@ -72,8 +72,8 @@ This needs OpenSSH 8.4 or newer. The same in a terminal: `ssh-keygen -t ed25519`
 | Placeholder | Becomes |
 |---|---|
 | `{script}`, `{label}`, `{server}` | Name of the script, the label, the server |
-| `{value}` | The sweep values, e.g. `4_50` |
-| `{sweep}` | Names and values, e.g. `BFN=4_NRB=50` |
+| `{value}` | The sweep value, e.g. `4`; several are joined with `_` |
+| `{sweep}` | Name and value, e.g. `EbN0dB=4`; several are joined with `_` |
 | `{date}` | Start date and time, e.g. `20261105-143000` |
 | `{id}` | The job's unique ID |
 
@@ -81,18 +81,20 @@ In a sweep, the values are added by themselves if the name has none of `{value}`
 
 ## Sweeps
 
-Write one variable per line. Every combination becomes one job, up to 200:
+The example script [`ber_demo.m`](examples/ber_demo.m) simulates one Eb/N0 value, set by the variable `EbN0dB`. A sweep runs it once per value:
 
 | Sweep | Values |
 |---|---|
-| `BFN = 1:5` | 1, 2, 3, 4, 5 |
-| `NRB = [25 50]` | 25, 50 |
-| `x = [1:3 10]` | 1, 2, 3, 10 |
+| `EbN0dB = 0:2:10` | 0, 2, 4, 6, 8, 10 |
+| `EbN0dB = [0 4 8]` | 0, 4, 8 |
+| `EbN0dB = [0:2 10]` | 0, 1, 2, 10 |
 | `mod = {'QPSK', '16APSK'}` | two texts |
 | `v = {[1 2], [3 4]}` | two vectors |
 | `N = 100` | one value: it is simply set in every job |
 
-Each job sets its values before your script starts, e.g. `BFN = 3; NRB = 50; run('…')`. In your script, set a default only if the variable does not exist: `if ~exist('BFN', 'var'), BFN = 1; end`.
+For several variables, write one per line. Every combination becomes one job, up to 200: six values of one variable and two of another give 12 jobs.
+
+Each job sets its values before your script starts, e.g. `EbN0dB = 4; run('…/ber_demo.m')`. In your script, set a default only if the variable does not exist, as `ber_demo.m` does: `if ~exist('EbN0dB', 'var'), EbN0dB = 4; end`.
 
 A sweep is **one row** in the job list. Click its name (▸) to show its jobs. On this row:
 
