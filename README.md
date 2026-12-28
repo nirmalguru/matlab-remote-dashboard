@@ -9,7 +9,7 @@ A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** 
 - **Jobs keep running** when you close the app, suspend your laptop or lose the connection.
 - **Several servers in one window**, with CPU, memory, disk, GPUs and your jobs. Your own PC can be one of them.
 - **Live logs**, with MATLAB's warnings and errors counted and coloured.
-- **Parameter sweeps**: `BFN = 1:5` and `NRB = [25 50]` start ten jobs, one per combination.
+- **Parameter sweeps**: `example_sweep_variable1 = 1:5` and `example_sweep_variable2 = [25 50]` start ten jobs, one per combination.
 - **Job queue**: limit how many jobs run at once; the others wait on the server and start by themselves.
 - **Notifications** on your desktop, or by Telegram, ntfy, e-mail and more, even while the app is closed.
 - **Upload scripts and download results** without leaving the app.
