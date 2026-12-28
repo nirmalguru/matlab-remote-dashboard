@@ -1,6 +1,6 @@
 # MATLAB Remote Dashboard
 
-A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** over SSH. No more `nohup matlab …`, `ps` and `kill` by hand.
+A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** over SSH.
 
 ![main window](screenshot.png)
 
