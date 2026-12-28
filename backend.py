@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote, unquote, urlsplit
 
 APP_NAME = "MATLAB Remote Dashboard"
-APP_VERSION = "1.0.0"        # major.minor.patch, the same as the git tag (v1.0.0)
+APP_VERSION = "1.0.1"        # major.minor.patch, the same as the git tag (v1.0.1)
 APP_TITLE = APP_NAME         # shown in the window, menu and notifications (no version)
 APP_ID = "mrdash"            # command, install, settings, cache and menu names
 # The names hold no version: installing a newer version replaces the app and keeps the settings.

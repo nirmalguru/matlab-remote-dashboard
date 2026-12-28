@@ -3,6 +3,14 @@
 Version numbers are `major.minor.patch`: *patch* = fixes only, *minor* = new features,
 *major* = something you use may work differently.
 
+## 1.0.1
+
+Clearer texts; the app works the same as 1.0.0.
+
+- The sweep examples in *New job* and in the help use `EbN0dB`, the variable of the example script
+  `ber_demo.m`.
+- The user guide explains sweeps with the same script, and the README is shorter.
+
 ## 1.0.0 - first release
 
 MATLAB Remote Dashboard is a Linux desktop app to launch, watch and stop MATLAB jobs on remote

@@ -19,7 +19,7 @@ A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** 
 
 ### Ubuntu 26.04 or newer (`.deb`)
 
-1. Download `mrdash_1.0.0_all.deb` from the [Releases page](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest).
+1. Download `mrdash_1.0.1_all.deb` from the [Releases page](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest).
 2. Open a terminal in the folder with the downloaded file, for example:
 
    ```bash
@@ -29,20 +29,20 @@ A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** 
 3. Install it:
 
    ```bash
-   sudo apt install ./mrdash_1.0.0_all.deb
+   sudo apt install ./mrdash_1.0.1_all.deb
    ```
 
 4. Open **MATLAB Remote Dashboard** from your applications menu, or type `mrdash`.
 
 ### Other Linux systems, or without `sudo` (`.tar.gz`)
 
-1. Download `mrdash-1.0.0.tar.gz` from the [Releases page](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest).
+1. Download `mrdash-1.0.1.tar.gz` from the [Releases page](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest).
 2. Unpack and install it:
 
    ```bash
    cd ~/Downloads
-   tar xzf mrdash-1.0.0.tar.gz
-   bash mrdash-1.0.0/install.sh
+   tar xzf mrdash-1.0.1.tar.gz
+   bash mrdash-1.0.1/install.sh
    ```
 
 3. Open **MATLAB Remote Dashboard** from your applications menu.
@@ -87,7 +87,7 @@ The app tells you when a new version is available. Download the new file and ins
 | Installed with | Command |
 |---|---|
 | `.deb` | `sudo apt remove mrdash` |
-| `.tar.gz` | `bash mrdash-1.0.0/install.sh --uninstall` |
+| `.tar.gz` | `bash mrdash-1.0.1/install.sh --uninstall` |
 
 Your settings stay in `~/.config/mrdash`, and the job records on each server in `~/.mrdash_jobs`. Delete these folders if you want everything gone.
 
