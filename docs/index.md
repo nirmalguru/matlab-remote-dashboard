@@ -2,6 +2,12 @@
 title: MATLAB Remote Dashboard
 ---
 
+[![Latest release](https://img.shields.io/github/v/release/nirmalguru/matlab-remote-dashboard?label=release&color=blue)](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest)
+[![Tests](https://img.shields.io/github/actions/workflow/status/nirmalguru/matlab-remote-dashboard/tests.yml?branch=main&label=tests)](https://github.com/nirmalguru/matlab-remote-dashboard/actions/workflows/tests.yml)
+[![MIT licence](https://img.shields.io/github/license/nirmalguru/matlab-remote-dashboard?color=yellow)](https://github.com/nirmalguru/matlab-remote-dashboard/blob/main/LICENSE.txt)
+[![Python 3.10 or newer](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Runs on Linux](https://img.shields.io/badge/platform-Linux-555?logo=linux&logoColor=white)](https://github.com/nirmalguru/matlab-remote-dashboard#install)
+
 You start a long simulation on the lab server and close your laptop. Later you wonder: is it still running? Did one of the twelve jobs crash? Which log belongs to which parameter value?
 
 MATLAB Remote Dashboard answers these questions in one window. It is a free Linux desktop app that starts MATLAB jobs on your servers over SSH, shows how they are doing, and lets you stop them, repeat them and collect their results.

@@ -2,6 +2,12 @@
 
 # MATLAB Remote Dashboard
 
+[![Latest release](https://img.shields.io/github/v/release/nirmalguru/matlab-remote-dashboard?label=release&color=blue)](https://github.com/nirmalguru/matlab-remote-dashboard/releases/latest)
+[![Tests](https://img.shields.io/github/actions/workflow/status/nirmalguru/matlab-remote-dashboard/tests.yml?branch=main&label=tests)](https://github.com/nirmalguru/matlab-remote-dashboard/actions/workflows/tests.yml)
+[![MIT licence](https://img.shields.io/github/license/nirmalguru/matlab-remote-dashboard?color=yellow)](https://github.com/nirmalguru/matlab-remote-dashboard/blob/main/LICENSE.txt)
+[![Python 3.10 or newer](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Runs on Linux](https://img.shields.io/badge/platform-Linux-555?logo=linux&logoColor=white)](https://github.com/nirmalguru/matlab-remote-dashboard#install)
+
 A Linux desktop app to **launch, watch and stop MATLAB jobs on remote servers** over SSH.
 
 ![main window](screenshot.png)
